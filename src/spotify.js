@@ -1,0 +1,303 @@
+const CLIENT_KEY = 'spotiswipe-client-id';
+const AUTH_KEY = 'spotiswipe-auth';
+const PENDING_KEY = 'spotiswipe-pending-playlist';
+const TOKEN_URL = 'https://accounts.spotify.com/api/token';
+const API_ROOT = 'https://api.spotify.com/v1';
+const SCOPES = ['playlist-read-private', 'playlist-modify-private', 'playlist-modify-public'];
+
+export function getClientId() {
+  return localStorage.getItem(CLIENT_KEY) || '';
+}
+
+export function saveClientId(value) {
+  const id = value.trim();
+  if (id) localStorage.setItem(CLIENT_KEY, id);
+  else localStorage.removeItem(CLIENT_KEY);
+}
+
+export function getAuth() {
+  try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); }
+  catch { return null; }
+}
+
+export function isConnected() {
+  return Boolean(getAuth()?.access_token);
+}
+
+export function getRedirectUri() {
+  return `${location.origin}${location.pathname}`;
+}
+
+function randomString(size = 64) {
+  const bytes = crypto.getRandomValues(new Uint8Array(size));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+export async function authorize() {
+  const clientId = getClientId();
+  if (!clientId) throw new Error('צריך להזין Client ID בהגדרות לפני שמתחברים ל־Spotify.');
+  const verifier = randomString();
+  const challenge = base64Url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const state = randomString(24);
+  sessionStorage.setItem('spotiswipe-pkce-verifier', verifier);
+  sessionStorage.setItem('spotiswipe-oauth-state', state);
+  const params = new URLSearchParams({
+    client_id: clientId,
+    response_type: 'code',
+    redirect_uri: getRedirectUri(),
+    scope: SCOPES.join(' '),
+    code_challenge_method: 'S256',
+    code_challenge: challenge,
+    state,
+  });
+  location.assign(`https://accounts.spotify.com/authorize?${params}`);
+}
+
+export async function finishAuthorization(url = location.href) {
+  const callback = new URL(url);
+  const code = callback.searchParams.get('code');
+  if (!code) return false;
+  const returnedState = callback.searchParams.get('state');
+  const savedState = sessionStorage.getItem('spotiswipe-oauth-state');
+  const verifier = sessionStorage.getItem('spotiswipe-pkce-verifier');
+  if (!returnedState || returnedState !== savedState || !verifier) {
+    throw new Error('האימות של Spotify לא תאם לבקשת ההתחברות. נסה להתחבר שוב.');
+  }
+  const body = new URLSearchParams({
+    client_id: getClientId(),
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: getRedirectUri(),
+    code_verifier: verifier,
+  });
+  const response = await fetch(TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error_description || payload.error || 'Spotify לא אישר את ההתחברות. בדוק Client ID ו־Redirect URI.');
+  storeToken(payload);
+  sessionStorage.removeItem('spotiswipe-pkce-verifier');
+  sessionStorage.removeItem('spotiswipe-oauth-state');
+  history.replaceState({}, document.title, getRedirectUri());
+  return true;
+}
+
+function storeToken(payload, previous = getAuth()) {
+  const auth = {
+    access_token: payload.access_token,
+    refresh_token: payload.refresh_token || previous?.refresh_token,
+    token_type: payload.token_type || 'Bearer',
+    expires_at: Date.now() + Number(payload.expires_in || 3600) * 1000,
+    scope: payload.scope || previous?.scope || '',
+  };
+  localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  return auth;
+}
+
+async function refreshToken(auth) {
+  if (!auth?.refresh_token) throw new Error('פג תוקף החיבור. התחבר מחדש ל־Spotify.');
+  const body = new URLSearchParams({ client_id: getClientId(), grant_type: 'refresh_token', refresh_token: auth.refresh_token });
+  const response = await fetch(TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+  const payload = await response.json();
+  if (!response.ok) {
+    localStorage.removeItem(AUTH_KEY);
+    throw new Error('פג תוקף החיבור ל־Spotify. התחבר מחדש.');
+  }
+  return storeToken(payload, auth);
+}
+
+async function accessToken() {
+  let auth = getAuth();
+  if (!auth?.access_token) throw new Error('צריך להתחבר לחשבון Spotify.');
+  if (auth.expires_at < Date.now() + 60_000) auth = await refreshToken(auth);
+  return auth.access_token;
+}
+
+export async function spotifyFetch(url, options = {}) {
+  let token = await accessToken();
+  const request = () => fetch(url, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) } });
+  let response = await request();
+  if (response.status === 401) {
+    const auth = await refreshToken(getAuth());
+    token = auth.access_token;
+    response = await request();
+  }
+  if (!response.ok) {
+    let details = '';
+    try { details = (await response.json()).error?.message || ''; } catch { /* response body is optional */ }
+    if (response.status === 403) throw new Error(details || 'Spotify חסם את הפעולה. בדוק שהחשבון מורשה ושההרשאות אושרו.');
+    if (response.status === 429) throw new Error('Spotify מגביל כרגע בקשות. המתן רגע ונסה שוב.');
+    throw new Error(details || `בקשת Spotify נכשלה (${response.status}).`);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+export function logout() {
+  localStorage.removeItem(AUTH_KEY);
+}
+
+export function extractPlaylistId(input) {
+  const value = input.trim();
+  const uri = value.match(/^spotify:playlist:([A-Za-z0-9]+)$/);
+  if (uri) return uri[1];
+  try {
+    const url = new URL(value);
+    if (!['open.spotify.com', 'play.spotify.com'].includes(url.hostname)) return null;
+    const match = url.pathname.match(/\/playlist\/([A-Za-z0-9]+)/);
+    return match?.[1] || null;
+  } catch { return null; }
+}
+
+function simplifyTrack(raw) {
+  const track = raw?.item || raw?.track || raw;
+  if (!track || track.is_local || !track.id || !['track', 'episode'].includes(track.type || 'track')) return null;
+  const artists = track.artists || [];
+  return {
+    id: track.id,
+    uri: track.uri || `spotify:track:${track.id}`,
+    url: track.external_urls?.spotify || `https://open.spotify.com/track/${track.id}`,
+    title: track.name || 'שיר ללא שם',
+    artist: artists.map(artist => artist.name).join(', ') || 'אמן לא ידוע',
+    artistIds: artists.map(artist => artist.id).filter(Boolean),
+    artistNames: artists.map(artist => artist.name).filter(Boolean),
+    album: track.album?.name || '',
+    year: Number.parseInt(track.album?.release_date || '', 10) || null,
+    durationMs: track.duration_ms || 0,
+    popularity: track.popularity || 0,
+    explicit: Boolean(track.explicit),
+    image: track.album?.images?.[0]?.url || '',
+    color: '#55684a',
+  };
+}
+
+export async function loadPlaylist(input) {
+  const id = extractPlaylistId(input);
+  if (!id) throw new Error('הדבק קישור מלא לפלייליסט Spotify, לא קישור לשיר.');
+  const playlist = await spotifyFetch(`${API_ROOT}/playlists/${id}?market=IL`);
+  const tracks = [];
+  let next = `${API_ROOT}/playlists/${id}/items?limit=50&market=IL`;
+  while (next) {
+    const page = await spotifyFetch(next);
+    tracks.push(...(page.items || []).map(simplifyTrack).filter(Boolean));
+    next = page.next;
+  }
+  if (!tracks.length) throw new Error('לא נמצאו שירים בפלייליסט. ייתכן שהוא ריק או לא נגיש לחשבון הזה.');
+  const artists = await loadArtists(tracks);
+  const counts = new Map();
+  const genreCounts = new Map();
+  for (const track of tracks) {
+    for (const name of track.artistNames) counts.set(name, (counts.get(name) || 0) + 1);
+    const tags = [...new Set(track.artistIds.flatMap(id => artists.get(id)?.genres || []))];
+    track.genres = tags;
+    for (const genre of tags) genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
+  }
+  const durationMs = tracks.reduce((sum, track) => sum + track.durationMs, 0);
+  return {
+    id,
+    uri: playlist.uri,
+    url: playlist.external_urls?.spotify || `https://open.spotify.com/playlist/${id}`,
+    name: playlist.name || 'הפלייליסט שלך',
+    owner: playlist.owner?.display_name || playlist.owner?.id || 'Spotify',
+    total: tracks.length,
+    duration: formatDuration(durationMs),
+    updated: 'עכשיו',
+    cover: playlist.images?.[0]?.url || '#26342c',
+    tracks,
+    artists: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6),
+    genres: [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([genre, count]) => [genre, Math.round(count / Math.max(tracks.length, 1) * 100)]),
+    duplicateGroups: findDuplicateGroups(tracks),
+    duplicateCount: findDuplicateGroups(tracks).length,
+    isPublic: playlist.public,
+  };
+}
+
+async function loadArtists(tracks) {
+  const ids = [...new Set(tracks.flatMap(track => track.artistIds))];
+  const artists = new Map();
+  for (let offset = 0; offset < ids.length; offset += 50) {
+    const batch = ids.slice(offset, offset + 50);
+    try {
+      const payload = await spotifyFetch(`${API_ROOT}/artists?ids=${batch.join(',')}`);
+      for (const artist of payload.artists || []) if (artist?.id) artists.set(artist.id, artist);
+    } catch { break; }
+  }
+  return artists;
+}
+
+function normalTitle(value) {
+  return value.toLocaleLowerCase().normalize('NFKD')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\b(remaster(ed)?|remix|cover|live|acoustic|karaoke|version|edit|feat\.?|ft\.?)\b/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function findDuplicateGroups(tracks) {
+  const groups = new Map();
+  for (const track of tracks) {
+    const key = `${normalTitle(track.title)}|${track.artistNames.map(normalTitle).sort().join(',')}`;
+    if (!key || key === '|') continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(track);
+  }
+  return [...groups.values()].filter(group => group.length > 1).map(group => ({
+    title: group[0].title,
+    artist: group[0].artist,
+    tracks: group.map(track => ({ id: track.id, title: track.title, uri: track.uri, url: track.url, album: track.album })),
+    label: group.length > 1 ? 'נמצאו כמה גרסאות או הופעות' : 'כפילות',
+  }));
+}
+
+function formatDuration(ms) {
+  const hours = Math.floor(ms / 3_600_000);
+  const minutes = Math.floor(ms % 3_600_000 / 60_000);
+  return hours ? `${hours} שעות ו־${minutes} דקות` : `${minutes} דקות`;
+}
+
+export async function findSuggestions(playlist, options = {}) {
+  const excluded = new Set([
+    ...(playlist.tracks || []).map(track => track.id),
+    ...(options.excludeIds || []),
+  ]);
+  const candidates = new Map();
+  const topArtists = (playlist.artists || []).slice(0, 5).map(([name]) => name);
+  const topGenres = (playlist.genres || []).slice(0, 3).map(([name]) => name);
+  const queries = [
+    ...topArtists.map(name => ({ query: `artist:"${name.replaceAll('"', '')}"`, reason: `עוד שירים של ${name}, שכבר מופיע אצלך` })),
+    ...topGenres.map(name => ({ query: `genre:"${name.replaceAll('"', '')}"`, reason: `נבחר לפי סגנון ${name} בפלייליסט` })),
+  ].slice(0, 7);
+  for (const item of queries) {
+    const params = new URLSearchParams({ q: item.query, type: 'track', limit: '10', market: 'IL' });
+    let result;
+    try { result = await spotifyFetch(`${API_ROOT}/search?${params}`); }
+    catch (error) { if (error.message.includes('התחבר') || error.message.includes('פג תוקף')) throw error; continue; }
+    for (const raw of result.tracks?.items || []) {
+      const track = simplifyTrack(raw);
+      if (!track || excluded.has(track.id) || candidates.has(track.id)) continue;
+      track.reason = item.reason;
+      track.highlightStartSec = Math.max(0, Math.min(Math.floor(track.durationMs / 1000 * 0.4), Math.max(0, Math.floor(track.durationMs / 1000) - 30)));
+      track.time = formatTime(track.highlightStartSec);
+      candidates.set(track.id, track);
+    }
+  }
+  const sorted = [...candidates.values()].sort((a, b) => b.popularity - a.popularity);
+  return sorted.slice(0, 30);
+}
+
+export async function addTrackToPlaylist(playlistId, trackUri) {
+  return spotifyFetch(`${API_ROOT}/playlists/${playlistId}/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uris: [trackUri] }),
+  });
+}
+
+function formatTime(seconds = 0) {
+  const value = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+}
