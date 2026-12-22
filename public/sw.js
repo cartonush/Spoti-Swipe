@@ -1,10 +1,9 @@
-const CACHE = 'spoti-swipe-v3';
+const CACHE = 'spoti-swipe-v4';
 const BASE_URL = new URL('./', self.registration.scope);
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg'].map(path => new URL(path, BASE_URL).href);
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(CORE)));
-  self.skipWaiting();
+  event.waitUntil(Promise.all([caches.open(CACHE).then(cache => cache.addAll(CORE)), self.skipWaiting()]));
 });
 
 self.addEventListener('activate', event => {
@@ -15,12 +14,19 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET') return;
-  event.respondWith(caches.match(event.request).then(hit => hit || fetch(event.request).then(response => {
-    if (response.ok && new URL(event.request.url).origin === location.origin) {
-      const copy = response.clone();
-      caches.open(CACHE).then(cache => cache.put(event.request, copy));
-    }
+  const request = event.request;
+  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).then(response => {
+      if (response.ok) caches.open(CACHE).then(cache => cache.put(BASE_URL.href, response.clone()));
+      return response;
+    }).catch(async () => (await caches.match(BASE_URL.href)) || caches.match(new URL('./index.html', BASE_URL))));
+    return;
+  }
+
+  event.respondWith(fetch(request).then(response => {
+    if (response.ok) caches.open(CACHE).then(cache => cache.put(request, response.clone()));
     return response;
-  }).catch(() => caches.match(new URL('./', self.registration.scope)))));
+  }).catch(() => caches.match(request)));
 });
