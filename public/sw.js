@@ -1,13 +1,17 @@
-const CACHE = 'spoti-swipe-v2';
+const CACHE = 'spoti-swipe-v3';
 const BASE_URL = new URL('./', self.registration.scope);
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg'].map(path => new URL(path, BASE_URL).href);
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(CORE)));
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))));
+  event.waitUntil(Promise.all([
+    caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))),
+    self.clients.claim(),
+  ]));
 });
 
 self.addEventListener('fetch', event => {
