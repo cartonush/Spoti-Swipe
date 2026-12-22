@@ -45,12 +45,15 @@ const demoPlaylist={id:'demo', name:'הפלייליסט שלי', owner:'Roi', to
   {id:'p10',title:'הוא',artist:'אושר כהן',album:'הוא',year:2023,color:'#b57b4c'},
 ]};
 const DB='spotiswipe-v1';
+const memoryStorage=new Map();
+const storage={getItem(key){try{return localStorage.getItem(key)}catch{return memoryStorage.get(key)??null}},setItem(key,value){try{localStorage.setItem(key,value)}catch{memoryStorage.set(key,String(value))}},removeItem(key){try{localStorage.removeItem(key)}catch{memoryStorage.delete(key)}}};
 const initial=()=>({playlist:null,view:'home',suggestions:seedTracks,maybe:[],added:[],skipped:[],current:0,playing:false,sectionMode:'highlight',filter:'all',sample:false,notice:'',busy:false,highlights:{},showExplicit:true});
-let state={...initial(),...JSON.parse(localStorage.getItem(DB)||'{}')};
+let savedState={};try{savedState=JSON.parse(storage.getItem(DB)||'{}')||{}}catch{}
+let state={...initial(),...savedState};
 if(!Array.isArray(state.suggestions)||!state.suggestions.length) state.suggestions=seedTracks;
 if(!state.highlights) state.highlights={};
 let embedApi=null, embedController=null, embedScriptPromise=null;
-const save=()=>localStorage.setItem(DB,JSON.stringify(state));
+const save=()=>storage.setItem(DB,JSON.stringify(state));
 const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cover=(title,artist,color,small=false,image='')=>image?`<div class="cover ${small?'cover-sm':''} real-cover"><img src="${h(image)}" alt="עטיפת ${h(title)}" loading="lazy"/></div>`:`<div class="cover ${small?'cover-sm':''}" style="--cover:${color||'#3a433a'}"><span>${h((title||'♫').slice(0,1))}</span><i>${h((artist||'').slice(0,1))}</i><b>${ic('music',small?18:25)}</b></div>`;
 function navigate(view){state.view=view;save();render();}
@@ -89,7 +92,7 @@ async function connectPlaylist(event){
   const input=document.querySelector('#playlist-url');
   const value=input.value.trim();
   if(!extractPlaylistId(value)){document.querySelector('#form-error').textContent='נראה שזה לא קישור לפלייליסט Spotify. בדוק והדבק שוב.';input.focus();return;}
-  localStorage.setItem('spotiswipe-pending-playlist',value);
+  storage.setItem('spotiswipe-pending-playlist',value);
   if(!getClientId()){state.notice='לפני החיבור צריך לשמור Client ID בהגדרות.';state.view='settings';save();render();return;}
   if(!isConnected()){try{await authorize();}catch(error){state.notice=error.message;save();render();}return;}
   await importPlaylist(value);
@@ -99,14 +102,14 @@ async function saveClient(event){
   const id=document.querySelector('#spotify-client-id').value.trim();
   if(!id){state.notice='צריך להזין Spotify Client ID.';render();return;}
   saveClientId(id);state.notice='Client ID נשמר במכשיר הזה.';save();render();
-  if(localStorage.getItem('spotiswipe-pending-playlist')){try{await authorize();}catch(error){state.notice=error.message;save();render();}}
+  if(storage.getItem('spotiswipe-pending-playlist')){try{await authorize();}catch(error){state.notice=error.message;save();render();}}
 }
 async function importPlaylist(input){
   state.busy=true;state.notice='טוען את השירים מהפלייליסט…';save();render();
   try{
     const playlist=await loadPlaylist(input);
     state.playlist=playlist;state.sample=false;state.added=[];state.skipped=[];state.maybe=[];state.view='insights';state.current=0;
-    localStorage.removeItem('spotiswipe-pending-playlist');
+    storage.removeItem('spotiswipe-pending-playlist');
     state.notice='הפלייליסט נטען. מחפש הצעות לפי האמנים והסגנונות שלו…';save();render();
     try{state.suggestions=await findSuggestions(playlist);state.notice=state.suggestions.length?'נמצאו הצעות חדשות.':'לא נמצאו הצעות זמינות בחיפוש Spotify כרגע.';}catch(error){state.suggestions=[];state.notice=`הפלייליסט נטען, אבל חיפוש ההצעות נכשל: ${error.message}`;}
   }catch(error){state.notice=error.message;state.view='home';}
@@ -161,6 +164,6 @@ function mountEmbed(track){
   if(!embedScriptPromise){embedScriptPromise=new Promise((resolve,reject)=>{window.onSpotifyIframeApiReady=api=>{embedApi=api;resolve(api);};const script=document.createElement('script');script.src='https://open.spotify.com/embed/iframe-api/v1';script.async=true;script.onerror=()=>reject(new Error('נגן Spotify לא נטען. בדוק חיבור לאינטרנט.'));document.head.append(script);});}
   embedScriptPromise.then(create).catch(error=>{state.playing=false;state.notice=error.message;save();render();});
 }
-async function bootstrap(){render();try{const authorized=await finishAuthorization();if(authorized){const pending=localStorage.getItem('spotiswipe-pending-playlist');if(pending)await importPlaylist(pending);else{state.notice='Spotify מחובר. הדבק קישור לפלייליסט כדי לטעון אותו.';state.view='home';save();render();}}}catch(error){state.notice=error.message;save();render();}}
+async function bootstrap(){render();try{const authorized=await finishAuthorization();if(authorized){const pending=storage.getItem('spotiswipe-pending-playlist');if(pending)await importPlaylist(pending);else{state.notice='Spotify מחובר. הדבק קישור לפלייליסט כדי לטעון אותו.';state.view='home';save();render();}}}catch(error){state.notice=error.message;save();render();}}
 if('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 bootstrap();
