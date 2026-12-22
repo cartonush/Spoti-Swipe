@@ -1,0 +1,12 @@
+{
+  "name": "Spoti-Swipe — מציאת שירים לפלייליסט",
+  "short_name": "Spoti-Swipe",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#10120f",
+  "theme_color": "#10120f",
+  "description": "מגלים שירים חדשים שמתאימים לפלייליסט שלך",
+  "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
