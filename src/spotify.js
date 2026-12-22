@@ -4,19 +4,25 @@ const PENDING_KEY = 'spotiswipe-pending-playlist';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_ROOT = 'https://api.spotify.com/v1';
 const SCOPES = ['playlist-read-private', 'playlist-modify-private', 'playlist-modify-public'];
+const memoryStorage = new Map();
+const storage = {
+  getItem(key) { try { return localStorage.getItem(key); } catch { return memoryStorage.get(key) ?? null; } },
+  setItem(key, value) { try { localStorage.setItem(key, value); } catch { memoryStorage.set(key, String(value)); } },
+  removeItem(key) { try { localStorage.removeItem(key); } catch { memoryStorage.delete(key); } },
+};
 
 export function getClientId() {
-  return localStorage.getItem(CLIENT_KEY) || '';
+  return storage.getItem(CLIENT_KEY) || '';
 }
 
 export function saveClientId(value) {
   const id = value.trim();
-  if (id) localStorage.setItem(CLIENT_KEY, id);
-  else localStorage.removeItem(CLIENT_KEY);
+  if (id) storage.setItem(CLIENT_KEY, id);
+  else storage.removeItem(CLIENT_KEY);
 }
 
 export function getAuth() {
-  try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); }
+  try { return JSON.parse(storage.getItem(AUTH_KEY) || 'null'); }
   catch { return null; }
 }
 
@@ -97,7 +103,7 @@ function storeToken(payload, previous = getAuth()) {
     expires_at: Date.now() + Number(payload.expires_in || 3600) * 1000,
     scope: payload.scope || previous?.scope || '',
   };
-  localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  storage.setItem(AUTH_KEY, JSON.stringify(auth));
   return auth;
 }
 
@@ -107,7 +113,7 @@ async function refreshToken(auth) {
   const response = await fetch(TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
   const payload = await response.json();
   if (!response.ok) {
-    localStorage.removeItem(AUTH_KEY);
+    storage.removeItem(AUTH_KEY);
     throw new Error('פג תוקף החיבור ל־Spotify. התחבר מחדש.');
   }
   return storeToken(payload, auth);
@@ -141,7 +147,7 @@ export async function spotifyFetch(url, options = {}) {
 }
 
 export function logout() {
-  localStorage.removeItem(AUTH_KEY);
+  storage.removeItem(AUTH_KEY);
 }
 
 export function extractPlaylistId(input) {
