@@ -63,6 +63,8 @@ export async function authorize() {
 export async function finishAuthorization(url = location.href) {
   const callback = new URL(url);
   const code = callback.searchParams.get('code');
+  const authError = callback.searchParams.get('error');
+  if (authError) { history.replaceState({}, document.title, getRedirectUri()); throw new Error(authError === 'access_denied' ? 'החיבור בוטל. אפשר לנסות להתחבר שוב.' : `Spotify החזיר שגיאה: ${authError}`); }
   if (!code) return false;
   const returnedState = callback.searchParams.get('state');
   const savedState = sessionStorage.getItem('spotiswipe-oauth-state');
