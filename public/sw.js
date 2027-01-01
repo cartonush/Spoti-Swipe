@@ -1,4 +1,4 @@
-const CACHE = 'spoti-swipe-v4';
+const CACHE = 'spoti-swipe-v5';
 const BASE_URL = new URL('./', self.registration.scope);
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon.svg'].map(path => new URL(path, BASE_URL).href);
 

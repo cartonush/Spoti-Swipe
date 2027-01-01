@@ -1,6 +1,5 @@
-const CLIENT_KEY = 'spotiswipe-client-id';
 const AUTH_KEY = 'spotiswipe-auth';
-const PENDING_KEY = 'spotiswipe-pending-playlist';
+const CLIENT_KEY = 'spotiswipe-client-id';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_ROOT = 'https://api.spotify.com/v1';
 const SCOPES = ['playlist-read-private', 'playlist-modify-private', 'playlist-modify-public'];
@@ -12,7 +11,7 @@ const storage = {
 };
 
 export function getClientId() {
-  return storage.getItem(CLIENT_KEY) || '';
+  return import.meta.env.VITE_SPOTIFY_CLIENT_ID || storage.getItem(CLIENT_KEY) || '';
 }
 
 export function saveClientId(value) {
@@ -48,7 +47,7 @@ function base64Url(bytes) {
 
 export async function authorize() {
   const clientId = getClientId();
-  if (!clientId) throw new Error('צריך להזין Client ID בהגדרות לפני שמתחברים ל־Spotify.');
+  if (!clientId) throw new Error('החיבור ל־Spotify עדיין לא הוגדר באפליקציה. נדרש מזהה אפליקציה חד־פעמי מצד המפתח.');
   const verifier = randomString();
   const challenge = base64Url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = randomString(24);
@@ -87,7 +86,12 @@ export async function finishAuthorization(url = location.href) {
   });
   const response = await fetch(TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
   const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error_description || payload.error || 'Spotify לא אישר את ההתחברות. בדוק Client ID ו־Redirect URI.');
+  if (!response.ok) {
+    sessionStorage.removeItem('spotiswipe-pkce-verifier');
+    sessionStorage.removeItem('spotiswipe-oauth-state');
+    history.replaceState({}, document.title, getRedirectUri());
+    throw new Error(payload.error_description || payload.error || 'Spotify לא אישר את ההתחברות. בדוק Client ID ו־Redirect URI.');
+  }
   storeToken(payload);
   sessionStorage.removeItem('spotiswipe-pkce-verifier');
   sessionStorage.removeItem('spotiswipe-oauth-state');
@@ -157,14 +161,14 @@ export function extractPlaylistId(input) {
   try {
     const url = new URL(value);
     if (!['open.spotify.com', 'play.spotify.com'].includes(url.hostname)) return null;
-    const match = url.pathname.match(/\/playlist\/([A-Za-z0-9]+)/);
+    const match = url.pathname.match(/(?:\/intl-[a-z-]+)?\/playlist\/([A-Za-z0-9]+)/i);
     return match?.[1] || null;
   } catch { return null; }
 }
 
 function simplifyTrack(raw) {
   const track = raw?.item || raw?.track || raw;
-  if (!track || track.is_local || !track.id || !['track', 'episode'].includes(track.type || 'track')) return null;
+  if (!track || track.is_local || !track.id || (track.type && track.type !== 'track')) return null;
   const artists = track.artists || [];
   return {
     id: track.id,
@@ -225,15 +229,41 @@ export async function loadPlaylist(input) {
   };
 }
 
+export async function createPlaylist(name, description = '', isPublic = false) {
+  const cleanName = name.trim();
+  if (!cleanName) throw new Error('צריך לבחור שם לפלייליסט החדש.');
+  const playlist = await spotifyFetch(`${API_ROOT}/me/playlists`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: cleanName, description: description.trim(), public: Boolean(isPublic) }),
+  });
+  return {
+    id: playlist.id,
+    uri: playlist.uri,
+    url: playlist.external_urls?.spotify || `https://open.spotify.com/playlist/${playlist.id}`,
+    name: playlist.name || cleanName,
+    owner: playlist.owner?.display_name || playlist.owner?.id || 'החשבון שלך',
+    total: 0,
+    duration: '0 דקות',
+    updated: 'עכשיו',
+    cover: playlist.images?.[0]?.url || '',
+    tracks: [],
+    artists: [],
+    genres: [],
+    duplicateGroups: [],
+    duplicateCount: 0,
+    isPublic: playlist.public,
+  };
+}
+
 async function loadArtists(tracks) {
-  const ids = [...new Set(tracks.flatMap(track => track.artistIds))];
+  const counts = new Map();
+  tracks.forEach(track => track.artistIds.forEach(id => counts.set(id, (counts.get(id) || 0) + 1)));
+  const ids = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([id]) => id);
   const artists = new Map();
-  for (let offset = 0; offset < ids.length; offset += 50) {
-    const batch = ids.slice(offset, offset + 50);
-    try {
-      const payload = await spotifyFetch(`${API_ROOT}/artists?ids=${batch.join(',')}`);
-      for (const artist of payload.artists || []) if (artist?.id) artists.set(artist.id, artist);
-    } catch { break; }
+  const responses = await Promise.allSettled(ids.map(id => spotifyFetch(`${API_ROOT}/artists/${id}`)));
+  for (const result of responses) {
+    if (result.status === 'fulfilled' && result.value?.id) artists.set(result.value.id, result.value);
   }
   return artists;
 }
@@ -273,11 +303,13 @@ export async function findSuggestions(playlist, options = {}) {
     ...(options.excludeIds || []),
   ]);
   const candidates = new Map();
-  const topArtists = (playlist.artists || []).slice(0, 5).map(([name]) => name);
-  const topGenres = (playlist.genres || []).slice(0, 3).map(([name]) => name);
+  const topArtists = (playlist.artists || []).slice(0, 3).map(([name]) => name);
+  const topGenres = (playlist.genres || []).slice(0, 2).map(([name]) => name);
   const queries = [
     ...topArtists.map(name => ({ query: `artist:"${name.replaceAll('"', '')}"`, reason: `עוד שירים של ${name}, שכבר מופיע אצלך` })),
     ...topGenres.map(name => ({ query: `genre:"${name.replaceAll('"', '')}"`, reason: `נבחר לפי סגנון ${name} בפלייליסט` })),
+    ...(options.artistSeed?.trim() ? [{ query: `artist:"${options.artistSeed.trim().replaceAll('"', '')}"`, reason: `חיפוש לפי האמן ${options.artistSeed.trim()}` }] : []),
+    ...(options.genreSeed?.trim() ? [{ query: `genre:"${options.genreSeed.trim().replaceAll('"', '')}"`, reason: `חיפוש לפי הסגנון ${options.genreSeed.trim()}` }] : []),
   ].slice(0, 7);
   for (const item of queries) {
     const params = new URLSearchParams({ q: item.query, type: 'track', limit: '10', market: 'IL' });
@@ -288,8 +320,6 @@ export async function findSuggestions(playlist, options = {}) {
       const track = simplifyTrack(raw);
       if (!track || excluded.has(track.id) || candidates.has(track.id)) continue;
       track.reason = item.reason;
-      track.highlightStartSec = Math.max(0, Math.min(Math.floor(track.durationMs / 1000 * 0.4), Math.max(0, Math.floor(track.durationMs / 1000) - 30)));
-      track.time = formatTime(track.highlightStartSec);
       candidates.set(track.id, track);
     }
   }
@@ -305,7 +335,3 @@ export async function addTrackToPlaylist(playlistId, trackUri) {
   });
 }
 
-function formatTime(seconds = 0) {
-  const value = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
-}
