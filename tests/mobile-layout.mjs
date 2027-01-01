@@ -19,12 +19,12 @@ const browser = await engine.launch({headless:true});
 try {
   for (const width of [320,375,393,430,768]) {
     const context = await browser.newContext({viewport:{width,height:844},isMobile:width<600,hasTouch:width<600,deviceScaleFactor:1,serviceWorkers:'block'});
-    let added=false, created=false, saved=false, external=false, readCount=0, createdReads=0;
+    const addedIds=[]; let added=false, created=false, saved=false, external=false, readCount=0, createdReads=0;
     await context.addInitScript(({mapped,base})=>{
       if(location.origin !== new URL(base).origin)return;
       localStorage.setItem('spotiswipe-auth', JSON.stringify({access_token:'fixture',expires_at:Date.now()+3600000}));
-      localStorage.setItem('spoti-swipe-local-v3', JSON.stringify({accountId:'mock',playlist:{id:'test',url:'https://open.spotify.com/playlist/test'},suggestions:[mapped[0],mapped[1]],maybe:[mapped[2]],view:'home'}));
-    },{mapped:[mapped('s1'),mapped('s2'),mapped('m1')],base});
+      localStorage.setItem('spoti-swipe-local-v3', JSON.stringify({accountId:'mock',playlist:{id:'test',url:'https://open.spotify.com/playlist/test'},suggestions:[mapped[0],mapped[1],mapped[3],mapped[4]],maybe:[mapped[2]],view:'home'}));
+    },{mapped:[mapped('s1'),mapped('s2'),mapped('m1'),mapped('s3'),mapped('s4')],base});
     await context.route('**/*',async route=>{
       const req=route.request(), u=new URL(req.url());
       if(u.hostname==='spoti-layout.test'){
@@ -41,8 +41,8 @@ try {
         else if(u.pathname==='/v1/playlists/created'){createdReads++;json={...mockPlaylist,id:'created',name:'רשימה חדשה',snapshot_id:'created1'};}
         else if(u.pathname==='/v1/playlists/created/items')json={items:[],next:null};
         else if(u.pathname==='/v1/me/library'&&req.method()==='PUT'){assert.equal(u.searchParams.get('uris'),'spotify:playlist:created');saved=true;return route.fulfill({status:200,body:'',headers});}
-        else if(u.pathname==='/v1/playlists/test/items'&&req.method()==='POST'){added=true;json={snapshot_id:'test'};}
-        else if(u.pathname==='/v1/playlists/test/items')json={items:[{item:rawTrack('p1')},{item:rawTrack('p2')},...(added?[{item:rawTrack('m1')}]:[]),...(external?[{item:rawTrack('external','שיר שנוסף מחוץ לאפליקציה')}]:[])],next:null};
+        else if(u.pathname==='/v1/playlists/test/items'&&req.method()==='POST'){added=true;addedIds.push(...req.postDataJSON().uris.map(uri=>uri.split(':').pop()));json={snapshot_id:'test'};}
+        else if(u.pathname==='/v1/playlists/test/items')json={items:[{item:rawTrack('p1')},{item:rawTrack('p2')},...addedIds.map(id=>({item:rawTrack(id)})),...(external?[{item:rawTrack('external','שיר שנוסף מחוץ לאפליקציה')}]:[])],next:null};
         else if(u.pathname==='/v1/artists')json={artists:[{id:'artist',genres:['pop','indie']} ]};
         else if(u.pathname==='/v1/me/playlists'&&req.method()==='POST'){created=true;json={...mockPlaylist,id:'created',name:'רשימה חדשה'};}
         else if(u.pathname==='/v1/me/playlists')json={items:[mockPlaylist],next:null};
@@ -87,12 +87,40 @@ try {
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await page.waitForTimeout(200);
     assert.equal(await iframe.evaluate(el=>el.isConnected),true,'Background sync must not replace active player');
-    assert.ok(await page.locator('.track-details > .cover').evaluate(el=>el.getBoundingClientRect().width)<=64);
+    assert.ok(await page.locator('.swipe-art > .cover').evaluate(el=>el.getBoundingClientRect().width)<=122);
+    assert.equal(await page.locator('.spotify-frame').getAttribute('height'),'80');
+    async function drag(dx,dy,direction,commit=true) {
+      const face=page.locator('.swipe-face');
+      await face.scrollIntoViewIfNeeded();
+      const box=await face.boundingBox();
+      const x=box.x+box.width/2,y=box.y+box.height/2;
+      // Dispatch touch-like PointerEvents in the same browser, without interacting with the embedded player.
+      const pointer=(type,xx,yy)=>face.dispatchEvent(type,{pointerId:9,pointerType:'touch',isPrimary:true,button:0,buttons:type==='pointerup'?0:1,clientX:xx,clientY:yy,bubbles:true,cancelable:true});
+      await pointer('pointerdown',x,y);
+      await pointer('pointermove',x+dx/2,y+dy/2);
+      await pointer('pointermove',x+dx,y+dy);
+      assert.equal(await page.locator('.swipe-stage').getAttribute('data-direction'),direction);
+      if(!commit)assert.equal(await page.locator('.swipe-stage.ready').count(),0);
+      else assert.equal(await page.locator('.swipe-stage.ready').count(),1);
+      await pointer('pointerup',x+dx,y+dy);
+    }
+    await drag(25,0,'add',false);
+    assert.equal(await page.locator('.suggestion-card').getAttribute('data-track'),'s1');
+    await drag(0,-115,'maybe');
+    await page.waitForFunction(()=>document.querySelector('.suggestion-card')?.dataset.track==='s2');
+    assert.equal(await page.locator('.nav-badge').textContent(),'2');
+    await drag(-115,0,'skip');
+    await page.waitForFunction(()=>document.querySelector('.suggestion-card')?.dataset.track==='s3');
+    assert.ok(!addedIds.length,'Skip and maybe must not write to playlist');
+    await drag(115,0,'add');
+    await page.waitForFunction(()=>document.querySelector('.suggestion-card')?.dataset.track==='s4');
+    assert.ok(addedIds.includes('s3'),'Right swipe sends the track to Spotify');
+    console.log(width+'px: cancelled, up/maybe, left/skip, right/add PASS');
     await page.locator('[data-decision="maybe"]').click();
     await page.locator('.nav-item[data-view="maybe"]').click(); await check('maybe');
     await page.locator('[data-decision="add"]').click();
     await page.waitForFunction(()=>document.querySelector('.app-notice')?.textContent.includes('נוסף לפלייליסט'));
-    assert.ok(added,'Add should reach mock Spotify endpoint');
+    assert.ok(addedIds.includes('m1'),'Add button should reach mock Spotify endpoint');
     await page.locator('.nav-item[data-view="insights"]').click(); await check('insights');
     await page.locator('[data-action="show-duplicates"]').click(); await check('duplicates');
     await page.locator('[data-view="settings"]').click(); await check('settings');

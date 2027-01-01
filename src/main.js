@@ -130,11 +130,117 @@ function remaining() {
 }
 function suggestions() {
   const list = remaining();
-  return `<section class="page-head"><div><h1>הצעות</h1><p>${safe(state.playlist?.name || 'בחר פלייליסט')}</p></div><button class="subtle-btn" data-action="refresh-suggestions" ${state.busy || !state.playlist ? 'disabled' : ''}>${icon('refresh',16)} עוד שירים</button></section>${!connected() ? connectButton() : !state.playlist ? '<section class="empty-state"><h2>בחר או צור פלייליסט קודם</h2><button class="primary-btn" data-view="home">לעמוד הבית</button></section>' : `<form id="search-form" class="suggestion-import"><label>חיפוש בקטלוג Spotify</label><div class="seed-search"><input id="artist-seed" class="text-input" value="${safe(state.artistSeed)}" placeholder="אמן (רשות)" aria-label="אמן (רשות)"/><input id="genre-seed" class="text-input" value="${safe(state.genreSeed)}" placeholder="סגנון (רשות)" aria-label="סגנון (רשות)"/><input id="track-query" class="text-input" value="${safe(state.query)}" placeholder="שם שיר או חיפוש" aria-label="שם שיר או חיפוש חופשי"/><button class="primary-btn" type="submit">חפש ${icon('search',16)}</button></div></form>${state.busy ? '<section class="empty-state"><div class="loading-pulse"></div><p>טוען שירים…</p></section>' : list.length ? `<p class="queue-label">נותרו ${list.length} הצעות בתור</p>${suggestionCard(list[0])}` : '<section class="empty-state"><h2>אין שירים בתור</h2><p>חפש לפי אמן, סגנון או שם שיר, או קבל עוד הצעות מהפלייליסט.</p><button class="primary-btn" data-action="refresh-suggestions">חפש הצעות</button></section>'}`}`;
+  return `<section class="page-head"><div><h1>הצעות</h1><p>${safe(state.playlist?.name || 'בחר פלייליסט')}</p></div><button class="subtle-btn" data-action="refresh-suggestions" ${state.busy || !state.playlist ? 'disabled' : ''}>${icon('refresh',16)} עוד שירים</button></section>${!connected() ? connectButton() : !state.playlist ? '<section class="empty-state"><h2>בחר או צור פלייליסט קודם</h2><button class="primary-btn" data-view="home">לעמוד הבית</button></section>' : `<details class="search-panel" ${list.length ? '' : 'open'}><summary>${icon('search',17)} חיפוש וסינון ${icon('sliders',16)}</summary><form id="search-form" class="suggestion-import"><div class="seed-search"><input id="artist-seed" class="text-input" value="${safe(state.artistSeed)}" placeholder="אמן (רשות)" aria-label="אמן (רשות)"/><input id="genre-seed" class="text-input" value="${safe(state.genreSeed)}" placeholder="סגנון (רשות)" aria-label="סגנון (רשות)"/><input id="track-query" class="text-input" value="${safe(state.query)}" placeholder="שם שיר או חיפוש" aria-label="שם שיר או חיפוש חופשי"/><button class="primary-btn" type="submit">חפש ${icon('search',16)}</button></div></form></details>${state.busy ? '<section class="empty-state"><div class="loading-pulse"></div><p>טוען שירים…</p></section>' : list.length ? `<p class="queue-label">נותרו ${list.length} הצעות בתור</p>${suggestionCard(list[0])}` : '<section class="empty-state"><h2>אין שירים בתור</h2><p>חפש לפי אמן, סגנון או שם שיר, או קבל עוד הצעות מהפלייליסט.</p><button class="primary-btn" data-action="refresh-suggestions">חפש הצעות</button></section>'}`}`;
 }
 function suggestionCard(track, maybe = false) {
   const duplicate = state.tracks.some(item => norm(item.title) === norm(track.title));
-  return `<article class="suggestion-card"><div class="track-details">${cover(track)}<div><h2>${safe(track.title)}</h2><p>${safe(track.artist)}</p><small>${safe(track.reason || 'מתאים לאמנים בפלייליסט')}${duplicate ? ' · שם דומה בפלייליסט · בדוק אם זו גרסה נוספת' : ''}</small></div><a class="spotify-link" href="${safe(track.url)}" target="_blank" rel="noreferrer" aria-label="פתיחה ב־Spotify">${icon('external',18)}</a></div><div class="spotify-embed visible">${embed(track.id, 'track', 152)}</div><div class="decision-actions ${maybe ? 'two-actions' : ''}"><button class="decision skip" data-decision="skip" data-id="${safe(track.id)}"><span>${icon('close',17)}</span>דלג</button>${maybe ? '' : `<button class="decision maybe" data-decision="maybe" data-id="${safe(track.id)}"><span>${icon('heart',17)}</span>אולי</button>`}<button class="decision add" ${canEdit() && !state.busy ? "" : "disabled"} data-decision="add" data-id="${safe(track.id)}" aria-label="הוסף לפלייליסט"><span>${icon('plus',17)}</span>הוסף</button></div></article>`;
+  const editable = canEdit() && !state.busy;
+  return `<article class="suggestion-card swipe-layout" data-track="${safe(track.id)}">
+    <div class="swipe-directions" dir="ltr" aria-hidden="true">
+      <span class="hint-skip">${icon('close',15)} <b dir="rtl">שמאלה</b></span>
+      ${maybe ? '' : '<span class="hint-maybe">↑ <b dir="rtl">אולי</b></span>'}
+      <span class="hint-add ${editable?'':'unavailable'}"><b dir="rtl">ימינה</b> ${icon('plus',15)}</span>
+    </div>
+    <div class="swipe-stage" data-allow-maybe="${!maybe}" data-can-add="${editable}">
+      <div class="swipe-back" aria-hidden="true"></div>
+      <div class="swipe-face" aria-label="כרטיס שיר: ${safe(track.title)}">
+        <div class="swipe-grip" aria-hidden="true"></div>
+        <div class="swipe-art">${cover(track)}</div>
+        <div class="swipe-meta">
+          <h2>${safe(track.title)}</h2>
+          <p>${safe(track.artist)}</p>
+          <small>${safe(track.reason || 'מתאים לאמנים בפלייליסט')}${duplicate ? ' · ייתכן שזו גרסה נוספת' : ''}</small>
+        </div>
+        <div class="swipe-feedback add-feedback" aria-hidden="true"><div>${icon('plus',34)}<strong>הוספה</strong><span>לפלייליסט</span></div></div>
+        <div class="swipe-feedback skip-feedback" aria-hidden="true"><div>${icon('close',34)}<strong>לא הפעם</strong></div></div>
+        ${maybe ? '' : `<div class="swipe-feedback maybe-feedback" aria-hidden="true"><div>${icon('heart',34)}<strong>אולי</strong><span>להאזנה בהמשך</span></div></div>`}
+        <div class="swipe-feedback blocked-feedback" aria-hidden="true"><div>${icon('info',30)}<strong>לקריאה בלבד</strong></div></div>
+      </div>
+    </div>
+    <div class="player-panel"><div class="player-caption"><span>${icon('music',15)} האזנה</span><a href="${safe(track.url)}" target="_blank" rel="noreferrer" aria-label="פתיחה ב־Spotify">Spotify ${icon('external',13)}</a></div><div class="spotify-embed visible">${embed(track.id, 'track', 80)}</div></div>
+    <div class="decision-actions ${maybe ? 'two-actions' : ''}">
+      <button class="decision skip" data-decision="skip" data-id="${safe(track.id)}"><span>${icon('close',21)}</span>לא הפעם</button>
+      ${maybe ? '' : `<button class="decision maybe" data-decision="maybe" data-id="${safe(track.id)}"><span>${icon('heart',21)}</span>אולי</button>`}
+      <button class="decision add" ${editable ? "" : "disabled"} data-decision="add" data-id="${safe(track.id)}" aria-label="הוסף לפלייליסט"><span>${icon('plus',21)}</span>הוסף</button>
+    </div>
+  </article>`;
+}
+function bindSwipe(root) {
+  const stage = root.querySelector('.swipe-stage');
+  if (!stage || state.busy) return;
+  const face = stage.querySelector('.swipe-face');
+  const article = stage.closest('[data-track]');
+  const allowMaybe = stage.dataset.allowMaybe === 'true';
+  const id = article.dataset.track;
+  let pointer = null, startX=0, startY=0, lastY=0, dx=0, dy=0, axis='', committed=false, started=false;
+  const threshold = () => Math.min(94, Math.max(64,stage.clientWidth*.25));
+  const setFeedback = (kind, progress) => {
+    stage.dataset.direction=kind || '';
+    stage.style.setProperty('--swipe-progress',String(Math.max(0,Math.min(1,progress))));
+  };
+  function reset() {
+    stage.classList.remove('dragging','dismissing','ready');
+    stage.style.setProperty('--drag-x','0px');
+    stage.style.setProperty('--drag-y','0px');
+    stage.style.setProperty('--drag-rotation','0deg');
+    setFeedback('',0);
+    pointer=null;axis='';started=false;committed=false;dx=0;dy=0;
+  }
+  function release(e) {
+    if (pointer !== e.pointerId) return;
+    const oldPointer=pointer;
+    pointer=null;
+    try { if(face.hasPointerCapture(oldPointer)) face.releasePointerCapture(oldPointer); } catch {}
+    const distance=axis==='x'?Math.abs(dx):axis==='up'?-dy:0;
+    const kind=axis==='x'?(dx>0?'add':'skip'):axis==='up'?'maybe':'';
+    if (!started || !kind || distance<threshold() || (kind==='add'&&!canEdit()) || state.busy) { reset(); return; }
+    committed=true;
+    stage.classList.remove('dragging');
+    stage.classList.add('dismissing','ready');
+    setFeedback(kind,1);
+    const far=stage.clientWidth+85;
+    stage.style.setProperty('--drag-x',kind==='add'?far+'px':kind==='skip'?-far+'px':'0px');
+    stage.style.setProperty('--drag-y',kind==='maybe'?-(face.clientHeight+85)+'px':'0px');
+    stage.style.setProperty('--drag-rotation',kind==='add'?'13deg':kind==='skip'?'-13deg':'0deg');
+    setTimeout(()=>{
+      // If the view changed during animation, do not act on the old card.
+      if (!article.isConnected || state.busy) { reset(); return; }
+      void decide(kind,id);
+    },window.matchMedia('(prefers-reduced-motion: reduce)').matches?0:170);
+  }
+  face.addEventListener('pointerdown',e=>{
+    if (committed || pointer!==null || !e.isPrimary || e.button!==0 || state.busy) return;
+    pointer=e.pointerId;startX=e.clientX;startY=e.clientY;lastY=e.clientY;dx=0;dy=0;axis='';started=false;
+    try { face.setPointerCapture(pointer); } catch {}
+  });
+  face.addEventListener('pointermove',e=>{
+    if(pointer!==e.pointerId||committed)return;
+    dx=e.clientX-startX;dy=e.clientY-startY;
+    if(!axis && Math.hypot(dx,dy)>=9) {
+      axis=Math.abs(dx)>Math.abs(dy)*1.1?'x':dy<0&&allowMaybe?'up':'scroll';
+      started=axis!=='scroll';
+    }
+    if(!axis)return;
+    if(axis==='scroll'){
+      // On the three-way card, downward movement still allows scrolling the page.
+      if(allowMaybe&&e.pointerType==='touch')window.scrollBy(0,lastY-e.clientY);
+      lastY=e.clientY;return;
+    }
+    e.preventDefault();
+    stage.classList.add('dragging');
+    const distance=axis==='x'?Math.abs(dx):Math.max(0,-dy);
+    const kind=axis==='x'?(dx>0?(canEdit()?'add':'blocked'):'skip'):'maybe';
+    const progress=distance/threshold();
+    stage.classList.toggle('ready',progress>=1&&kind!=='blocked');
+    stage.style.setProperty('--drag-x',axis==='x'?Math.max(-stage.clientWidth,Math.min(stage.clientWidth,dx))+'px':'0px');
+    stage.style.setProperty('--drag-y',axis==='up'?Math.max(-face.clientHeight,Math.min(0,dy))+'px':Math.max(-12,Math.min(12,dy*.12))+'px');
+    stage.style.setProperty('--drag-rotation',axis==='x'?Math.max(-12,Math.min(12,dx*.045))+'deg':'0deg');
+    setFeedback(kind,progress);
+  },{passive:false});
+  face.addEventListener('pointerup',release);
+  face.addEventListener('pointercancel',e=>{if(pointer===e.pointerId)reset();});
+  face.addEventListener('lostpointercapture',e=>{if(pointer===e.pointerId)reset();});
+  face.addEventListener('dragstart',e=>e.preventDefault());
 }
 function maybePage() {
   const track = state.maybe[0];
@@ -158,9 +264,10 @@ function render() {
   root.innerHTML = `<div class="app-shell"><header class="topbar"><button class="brand" data-view="home"><span class="brand-mark">${icon('chart',22)}</span><span class="brand-name">spoti<span>-</span>swipe</span></button><div class="top-actions"><button class="icon-button" data-view="settings" aria-label="הגדרות">${icon('sliders',19)}</button><div class="avatar">${connected() ? '✓' : 'S'}</div></div></header><main id="screen">${state.notice ? `<p role="status" class="app-notice">${icon("info",15)} ${safe(state.notice)}</p>` : ""}${(pages[state.view] || home)()}</main>${nav()}</div>`;
   root.querySelectorAll('[data-view]').forEach(button => button.onclick = () => go(button.dataset.view));
   root.querySelectorAll('[data-action]').forEach(button => button.onclick = () => action(button.dataset.action));
-  root.querySelectorAll('[data-decision]').forEach(button => button.onclick = () => decide(button.dataset.decision, button.dataset.id));
+  root.querySelectorAll('[data-decision]').forEach(button => button.onclick = () => { if (!root.querySelector('.swipe-stage.dismissing')) void decide(button.dataset.decision, button.dataset.id); });
   root.querySelectorAll('[data-pick]').forEach(button => button.onclick = () => importPlaylist(spotifyLink(button.dataset.pick,'playlist')));
   if (state.busy) root.querySelectorAll('button').forEach(button => button.disabled = true);
+  bindSwipe(root);
   const searchForm = document.querySelector('#search-form');
   if (searchForm) searchForm.onsubmit = event => { event.preventDefault(); loadMoreSuggestions(true); };
   const form = document.querySelector('#playlist-form');
