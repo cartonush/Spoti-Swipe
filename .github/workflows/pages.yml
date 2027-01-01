@@ -32,7 +32,7 @@ jobs:
         run: npm ci
       - name: Build PWA
         env:
-          VITE_SPOTIFY_CLIENT_ID: ${{ vars.SPOTIFY_CLIENT_ID }}
+          VITE_SPOTIFY_CLIENT_ID: ${{ vars.SPOTIFY_CLIENT_ID || 'ab00c288556a4d259d0f1fa4c84e3616' }}
         run: npm run build
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
