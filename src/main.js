@@ -1,4 +1,5 @@
 import './style.css';
+import { version as APP_VERSION } from '../package.json';
 import {
   authorize,
   finishAuthorization,
@@ -7,6 +8,7 @@ import {
   findSuggestions,
   addTrackToPlaylist,
   createPlaylist,
+  savePlaylistToLibrary,
   logout,
   getClientId,
   saveClientId,
@@ -36,13 +38,20 @@ const I = {
 const icon = (name, size = 20) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[name]}</svg>`;
 const DB = 'spoti-swipe-local-v3';
 const PENDING_PLAYLIST = 'spoti-swipe-pending-playlist';
-const fallback = { playlist:null, tracks:[], suggestions:[], maybe:[], added:[], skipped:[], view:'home', notice:'', busy:false, artistSeed:'', genreSeed:'', query:'', cursors:{}, accountId:'' };
+const fallback = { playlist:null, tracks:[], suggestions:[], maybe:[], added:[], skipped:[], view:'home', notice:'', busy:false, artistSeed:'', genreSeed:'', query:'', cursors:{}, accountId:'', pendingLibrarySave:'', lastSyncAt:0 };
 let state = { ...fallback };
 try { const saved = localStorage.getItem(DB); if (saved) state = { ...fallback, ...JSON.parse(saved) }; } catch {}
 
 state.busy = false;
 let profile = null;
 let library = [];
+let syncRunning = false;
+let syncEpoch = 0;
+let syncAgain = false;
+const SYNC_INTERVAL = 120_000;
+let lastSyncAttempt = 0;
+let syncStatus = '';
+
 
 const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
 const connected = () => isConnected() && !!profile;
@@ -84,7 +93,7 @@ function go(view) {
   if (view === 'suggestions' && connected() && state.playlist && !remaining().length && (state.tracks.length || state.artistSeed || state.genreSeed || state.query)) loadMoreSuggestions();
 }
 function nav() {
-  return `<nav class="bottom-nav">${[['home','בית','home'],['suggestions','הצעות','spark'],['maybe','אולי','heart'],['insights','סקירה','chart']].map(([view,label,ico]) => `<button data-view="${view}" class="nav-item ${state.view === view ? 'active' : ''}">${icon(ico)}<span>${label}</span>${view === 'maybe' && state.maybe.length ? `<i class="nav-badge">${state.maybe.length}</i>` : ''}</button>`).join('')}</nav>`;
+  return `<nav class="bottom-nav">${[['home','בית','home'],['suggestions','הצעות','spark'],['maybe','אולי','heart'],['insights','סקירה','chart']].map(([view,label,ico]) => `<button data-view="${view}" class="nav-item ${state.view === view ? 'active' : ''}">${icon(ico)}<span>${label}</span>${view === 'maybe' && state.maybe.length ? `<i class="nav-badge">${state.maybe.length}</i>` : ''}</button>`).join('')}<span class="app-version" dir="ltr" aria-label="גרסה ${APP_VERSION}">v${APP_VERSION}</span></nav>`;
 }
 function cover(track) {
   if (track.image) return `<div class="cover real-cover"><img src="${safe(track.image)}" alt="עטיפת ${safe(track.title)}"/></div>`;
@@ -113,7 +122,7 @@ function playlistSection() {
   const playlist = state.playlist;
   const duplicates = duplicateGroups(state.tracks);
   const artistTotal = new Set(state.tracks.flatMap(t=>t.artistNames?.length?t.artistNames:[t.artist])).size;
-  return `<section class="surface playlist-card"><div class="playlist-summary"><div class="playlist-cover">${playlist.cover && playlist.cover.startsWith('http') ? `<img src="${safe(playlist.cover)}" alt=""/>` : icon('music',26)}</div><div class="playlist-info"><h2>${safe(playlist.name)}</h2><p>${safe(playlist.owner)} · ${safe(playlist.duration)}</p><span class="permission-label">${canEdit() ? 'ניתן לעריכה' : 'לקריאה בלבד'}</span></div><a class="icon-button" href="${safe(playlist.url)}" target="_blank" rel="noreferrer" aria-label="פתיחת הפלייליסט ב־Spotify">${icon('external',18)}</a></div><div class="quick-stats"><div><b>${playlist.total}</b><span>שירים</span></div><div><b>${duplicates.length}</b><span>כפילויות</span></div><div><b>${artistTotal}</b><span>אמנים</span></div></div><div class="home-actions"><button class="primary-btn" data-view="suggestions">${icon('spark',18)} גלה שירים</button><button class="subtle-btn" data-action="change">${icon('list',17)} החלף פלייליסט</button><button class="subtle-btn" data-action="create-new">${icon('plus',17)} פלייליסט חדש</button></div><button class="sync-button" data-action="sync">${icon('refresh',16)} סנכרן עם Spotify</button></section>${state.tracks.length ? `<details class="surface playlist-listen"><summary>${icon('play',18)} האזנה לפלייליסט</summary><div class="playlist-embed">${embed(playlist.id,'playlist',352)}</div></details>${barsPanel('האמנים המובילים','לפי מספר שירים',artistCounts(state.tracks),'אין נתוני אמנים.')}${barsPanel('סגנונות בולטים','מנתוני Spotify',playlist.genres || [],'Spotify לא החזיר נתוני סגנונות.',true)}` : `<section class="empty-state compact"><div class="welcome-icon">${icon('music',25)}</div><h2>הפלייליסט עדיין ריק</h2><p>חפש אמן או שיר בעמוד ההצעות והתחל להוסיף מוזיקה.</p></section>`}${duplicates.length ? `<section class="duplicates-panel"><div><h3>נמצאו ${duplicates.length} כפילויות אפשריות</h3><p>ייתכן שאלו גרסאות שונות של אותו שיר.</p></div><button class="subtle-btn" data-action="show-duplicates">פירוט ${icon('arrow',15)}</button></section>` : ''}`;
+  return `<section class="surface playlist-card"><div class="playlist-summary"><div class="playlist-cover">${playlist.cover && playlist.cover.startsWith('http') ? `<img src="${safe(playlist.cover)}" alt=""/>` : icon('music',26)}</div><div class="playlist-info"><h2>${safe(playlist.name)}</h2><p>${safe(playlist.owner)} · ${safe(playlist.duration)}</p><span class="permission-label">${canEdit() ? 'ניתן לעריכה' : 'לקריאה בלבד'}</span></div><a class="icon-button" href="${safe(playlist.url)}" target="_blank" rel="noreferrer" aria-label="פתיחת הפלייליסט ב־Spotify">${icon('external',18)}</a></div><div class="quick-stats"><div><b>${playlist.total}</b><span>שירים</span></div><div><b>${duplicates.length}</b><span>כפילויות</span></div><div><b>${artistTotal}</b><span>אמנים</span></div></div><div class="home-actions"><button class="primary-btn" data-view="suggestions">${icon('spark',18)} גלה שירים</button><button class="subtle-btn" data-action="change">${icon('list',17)} החלף פלייליסט</button><button class="subtle-btn" data-action="create-new">${icon('plus',17)} פלייליסט חדש</button></div><button class="sync-button" data-action="sync">${icon('refresh',16)} סנכרן עם Spotify</button><p class="sync-status" role="status">${safe(syncStatus || (state.lastSyncAt ? 'סנכרון אוטומטי מופעל · ' + new Date(state.lastSyncAt).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'}) : 'סנכרון אוטומטי מופעל'))}</p></section>${state.tracks.length ? `<details class="surface playlist-listen"><summary>${icon('play',18)} האזנה לפלייליסט</summary><div class="playlist-embed">${embed(playlist.id,'playlist',352)}</div></details>${barsPanel('האמנים המובילים','לפי מספר שירים',artistCounts(state.tracks),'אין נתוני אמנים.')}${barsPanel('סגנונות בולטים','מנתוני Spotify',playlist.genres || [],'Spotify לא החזיר נתוני סגנונות.',true)}` : `<section class="empty-state compact"><div class="welcome-icon">${icon('music',25)}</div><h2>הפלייליסט עדיין ריק</h2><p>חפש אמן או שיר בעמוד ההצעות והתחל להוסיף מוזיקה.</p></section>`}${duplicates.length ? `<section class="duplicates-panel"><div><h3>נמצאו ${duplicates.length} כפילויות אפשריות</h3><p>ייתכן שאלו גרסאות שונות של אותו שיר.</p></div><button class="subtle-btn" data-action="show-duplicates">פירוט ${icon('arrow',15)}</button></section>` : ''}`;
 }
 function remaining() {
   const excluded = new Set([...state.added,...state.skipped,...state.maybe.map(t=>t.id),...state.tracks.map(t=>t.id)]);
@@ -169,6 +178,7 @@ function selectPlaylist(playlist, preserve = false) {
   const same = preserve && state.playlist?.id === playlist.id;
   state.playlist = playlist; state.tracks = playlist.tracks || [];
   if (!same) {
+    state.lastSyncAt = 0; syncStatus = '';
     state.suggestions = []; state.maybe = []; state.added = []; state.skipped = [];
     state.artistSeed = ''; state.genreSeed = ''; state.query = ''; state.cursors = {};
   } else {
@@ -178,15 +188,17 @@ function selectPlaylist(playlist, preserve = false) {
 }
 async function perform(message, callback) {
   if (state.busy) return;
+  syncEpoch++;
   state.busy = true; state.notice = message; render();
   try { await callback(); }
   catch (error) { state.notice = error.message || 'אירעה שגיאה. נסה שוב.'; if (!isConnected()) profile = null; }
-  finally { state.busy = false; save(); render(); }
+  finally { state.busy = false; save(); render(); if (syncAgain && !syncRunning) { syncAgain=false; setTimeout(()=>void synchronize({force:true}),250); } }
 }
 async function importPlaylist(url, preserve = false) {
   await perform('טוען פלייליסט…', async () => {
     const playlist = await loadPlaylist(url);
     selectPlaylist(playlist,preserve);
+    state.lastSyncAt=Date.now(); syncStatus='';
     state.view = 'home';
     state.notice = `נטענו ${playlist.total} שירים מ־${playlist.name}.`;
   });
@@ -198,14 +210,28 @@ async function submitCreatePlaylist(event) {
   const isPublic = document.querySelector('#new-playlist-public').checked;
   const artist = document.querySelector('#new-playlist-artist').value.trim();
   const genre = document.querySelector('#new-playlist-genre').value.trim();
+  let created = false;
   await perform('יוצר פלייליסט…', async () => {
     const playlist = await createPlaylist(name, description, isPublic);
     selectPlaylist(playlist);
     state.artistSeed = artist; state.genreSeed = genre;
-    state.view = 'suggestions'; state.notice = `נוצר הפלייליסט ״${playlist.name}״ ב־Spotify.`;
-    
+    // Persist the created ID before attempting the separate library save. Never create twice on retry.
+    state.pendingLibrarySave = playlist.id;
+    state.view = 'home'; created = true; save();
+    try {
+      await savePlaylistToLibrary(playlist.id);
+      state.pendingLibrarySave = '';
+      state.notice = `נוצר ונשמר בספריית Spotify: ״${playlist.name}״.`;
+      state.view = 'suggestions';
+    } catch (error) {
+      state.notice = 'הפלייליסט נוצר, אך השמירה בספרייה עדיין לא הושלמה. ננסה שוב אוטומטית. ' + error.message;
+    }
   });
-  if (state.view === 'suggestions' && (artist || genre)) loadMoreSuggestions();
+  if (created) {
+    // Confirm the current contents with Spotify. This runs independently of the player.
+    void synchronize({force:true});
+    if (state.view === 'suggestions' && (artist || genre)) loadMoreSuggestions();
+  }
 }
 function saveClientIdForm(event) {
   event.preventDefault();
@@ -235,6 +261,7 @@ async function loadMoreSuggestions(reset = false) {
 }
 async function decide(kind, id) {
   if (state.busy || !connected() || !state.playlist) return;
+  let addedNow = false;
   const track = state.suggestions.find(t=>t.id===id) || state.maybe.find(t=>t.id===id);
   if (!track) return;
   if (kind==='maybe') {
@@ -249,6 +276,8 @@ async function decide(kind, id) {
       if (!state.tracks.some(t=>t.id===id)) {
         await addTrackToPlaylist(state.playlist.id,track.uri);
         state.tracks.push(track);
+        state.playlist.snapshotId = null;
+        addedNow = true;
       }
       if (!state.added.includes(id)) state.added.push(id);
       state.maybe = state.maybe.filter(t=>t.id!==id);
@@ -261,6 +290,7 @@ async function decide(kind, id) {
     });
   }
   save(); render();
+  if (addedNow) void synchronize({force:true,expectedTrack:id});
   if (state.view==='suggestions' && !remaining().length && (state.tracks.length || state.artistSeed || state.genreSeed || state.query)) loadMoreSuggestions();
 }
 async function action(name) {
@@ -270,7 +300,7 @@ async function action(name) {
     try { await authorize(); } catch(error) { state.notice=error.message; render(); }
   }
   if (name==='refresh-suggestions') { state.view='suggestions'; await loadMoreSuggestions(); }
-  if (name==='sync' && state.playlist) await importPlaylist(state.playlist.url,true);
+  if (name==='sync' && state.playlist) await synchronize({force:true,manual:true});
   if (name==='change' || name==='library') {
     state.view='library'; render(); window.scrollTo(0,0);
     if (!connected()) return;
@@ -280,8 +310,77 @@ async function action(name) {
   if (name==='show-duplicates') go('duplicates');
   if (name==='disconnect' || name==='clear-local') {
     if (name==='clear-local' && !window.confirm('למחוק את ההחלטות והנתונים המקומיים? הפלייליסט ב־Spotify לא יימחק.')) return;
+    syncEpoch++; syncStatus='';
     logout(); profile=null; library=[]; 
     state={...fallback,tracks:[],suggestions:[],maybe:[],added:[],skipped:[],cursors:{},notice:'הנתונים המקומיים נוקו.'}; save(); render();
+  }
+}
+function showSyncStatus(message) {
+  syncStatus = message;
+  const label = document.querySelector('.sync-status');
+  if (label) label.textContent = message;
+}
+function updateMaybeBadge() {
+  const button = document.querySelector('.nav-item[data-view="maybe"]');
+  if (!button) return;
+  let badge = button.querySelector('.nav-badge');
+  if (!state.maybe.length) { badge?.remove(); return; }
+  if (!badge) { badge = document.createElement('i'); badge.className='nav-badge'; button.append(badge); }
+  badge.textContent = state.maybe.length;
+}
+async function synchronize({force=false, manual=false, expectedTrack=null} = {}) {
+  if (!connected() || !navigator.onLine) {
+    if (manual) showSyncStatus('אין חיבור זמין ל־Spotify. ננסה שוב כשיתאפשר.');
+    return;
+  }
+  if (document.visibilityState === 'hidden' && !manual) return;
+  if (state.busy || syncRunning) { if (force) syncAgain = true; return; }
+  if (!force && Date.now()-lastSyncAttempt < SYNC_INTERVAL) return;
+  if (!state.playlist && state.view !== 'library') return;
+  const epoch = syncEpoch, account = profile.id, id = state.playlist?.id;
+  const valid = () => epoch === syncEpoch && connected() && profile.id === account && state.playlist?.id === id && !state.busy;
+  syncRunning = true; lastSyncAttempt = Date.now();
+  const earlier = state.playlist;
+  showSyncStatus('מסנכרן עם Spotify…');
+  try {
+    if (id && state.pendingLibrarySave === id) {
+      await savePlaylistToLibrary(id);
+      if (!valid()) { syncAgain = true; return; }
+      state.pendingLibrarySave = ''; save();
+    }
+    let fresh = null;
+    if (id) {
+      fresh = await loadPlaylist(earlier.url, manual || expectedTrack ? null : earlier);
+      if (!valid()) { syncAgain = true; return; }
+      // Spotify can briefly return stale contents just after an add.
+      if (expectedTrack && !fresh.tracks.some(t=>t.id===expectedTrack)) {
+        showSyncStatus('Spotify עדיין מעדכן את הפלייליסט · ננסה שוב');
+        return;
+      }
+    }
+    let refreshedLibrary = null;
+    if (state.view === 'library') {
+      refreshedLibrary = await listPlaylists();
+      if (!valid()) { syncAgain = true; return; }
+    }
+    const changed = fresh && JSON.stringify({...earlier,updated:null}) !== JSON.stringify({...fresh,updated:null});
+    if (fresh) selectPlaylist(fresh,true);
+    const libraryChanged = refreshedLibrary && JSON.stringify(library) !== JSON.stringify(refreshedLibrary);
+    if (refreshedLibrary) library=refreshedLibrary;
+    state.lastSyncAt=Date.now();
+    save();
+    const text='סונכרן אוטומטית · '+new Date(state.lastSyncAt).toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'});
+    showSyncStatus(text);
+    // Do not replace an active iframe or a form containing user input.
+    const typing = document.activeElement?.matches('input,textarea,select');
+    const listening = !!document.querySelector('.playlist-listen[open]');
+    if (!typing && !listening && ((changed && ['home','insights','duplicates'].includes(state.view)) || (libraryChanged && state.view==='library'))) render();
+    else updateMaybeBadge();
+  } catch(error) {
+    if (valid()) showSyncStatus('הסנכרון לא הושלם · ננסה שוב אוטומטית');
+  } finally {
+    syncRunning = false;
+    if (syncAgain && !state.busy) { syncAgain = false; setTimeout(()=>void synchronize({force:true}),250); }
   }
 }
 async function initialize() {
@@ -299,11 +398,16 @@ async function initialize() {
         if (state.playlist) {
           const playlist=await loadPlaylist(state.playlist.url);
           selectPlaylist(playlist,true);
+          state.lastSyncAt=Date.now(); syncStatus='';
         }
         if (state.view === 'library') library = await listPlaylists();
       });
     }
   } catch(error) { state.notice=error.message; render(); }
 }
-initialize();
+initialize().then(()=>{if (state.pendingLibrarySave) void synchronize({force:true});});
+setInterval(()=>void synchronize(), SYNC_INTERVAL);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible') void synchronize({force:true});});
+window.addEventListener('online',()=>void synchronize({force:true}));
+window.addEventListener('pageshow',event=>{if(event.persisted) void synchronize({force:true});});
 if ('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));

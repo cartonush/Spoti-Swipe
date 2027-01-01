@@ -155,7 +155,8 @@ export async function spotifyFetch(url, options = {}) {
     throw new Error(details || `בקשת Spotify נכשלה (${response.status}).`);
   }
   if (response.status === 204) return null;
-  return response.json();
+  const body = await response.text();
+  return body.trim() ? JSON.parse(body) : null;
 }
 
 export function logout() {
@@ -197,10 +198,17 @@ function simplifyTrack(raw) {
   };
 }
 
-export async function loadPlaylist(input) {
+export async function loadPlaylist(input, cached = null) {
   const id = extractPlaylistId(input);
   if (!id) throw new Error('הדבק קישור מלא לפלייליסט Spotify, לא קישור לשיר.');
   const playlist = await spotifyFetch(`${API_ROOT}/playlists/${id}?market=IL`);
+  // An unchanged snapshot lets background sync avoid repeatedly downloading every song.
+  if (cached?.id === id && playlist.snapshot_id && cached.snapshotId === playlist.snapshot_id && Array.isArray(cached.tracks)) {
+    return {...cached, name:playlist.name || cached.name, ownerId:playlist.owner?.id || cached.ownerId,
+      owner:playlist.owner?.display_name || playlist.owner?.id || cached.owner,
+      collaborative:Boolean(playlist.collaborative), isPublic:playlist.public,
+      cover:playlist.images?.[0]?.url || cached.cover, updated:'עכשיו'};
+  }
   const tracks = [];
   let next = `${API_ROOT}/playlists/${id}/items?limit=50&market=IL`;
   while (next) {
@@ -221,6 +229,7 @@ export async function loadPlaylist(input) {
   const durationMs = tracks.reduce((sum, track) => sum + track.durationMs, 0);
   return {
     id,
+    snapshotId: playlist.snapshot_id || null,
     ownerId: playlist.owner?.id,
     collaborative: Boolean(playlist.collaborative),
     uri: playlist.uri,
@@ -248,8 +257,10 @@ export async function createPlaylist(name, description = '', isPublic = false) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: cleanName, description: description.trim(), public: Boolean(isPublic) }),
   });
+  if (!playlist?.id) throw new Error('Spotify לא החזיר מזהה לפלייליסט החדש.');
   return {
     id: playlist.id,
+    snapshotId: playlist.snapshot_id || null,
     ownerId: playlist.owner?.id,
     collaborative: false,
     uri: playlist.uri,
@@ -267,6 +278,12 @@ export async function createPlaylist(name, description = '', isPublic = false) {
     duplicateCount: 0,
     isPublic: playlist.public,
   };
+}
+
+export async function savePlaylistToLibrary(playlistId) {
+  if (!/^[A-Za-z0-9]+$/.test(playlistId || '')) throw new Error('מזהה הפלייליסט לא תקין.');
+  const params = new URLSearchParams({uris: 'spotify:playlist:' + playlistId});
+  await spotifyFetch(API_ROOT + '/me/library?' + params, {method:'PUT'});
 }
 
 export async function getProfile() {

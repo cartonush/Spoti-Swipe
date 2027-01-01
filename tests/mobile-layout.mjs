@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+const appVersion = JSON.parse(await readFile('package.json','utf8')).version;
 const origin = 'https://spoti-layout.test';
 const base = origin + '/Spoti-Swipe/';
 const long = 'שם ארוך במיוחד של שיר עם גרסה נוספת ועם כמה אמנים משתתפים';
@@ -12,13 +13,13 @@ const image = origin + '/cover.svg';
 const rawTrack = (id, name = long) => ({id, name, uri:'spotify:track:'+id, artists:[{id:'artist',name:artist}],album:{name:'אלבום לדוגמה',images:[{url:image}]},duration_ms:180000,type:'track'});
 const mapped = (id) => ({id, title:long, artist, artistNames:[artist], image, url:'https://open.spotify.com/track/'+id, uri:'spotify:track:'+id, reason:'לפי האמן שבחרת'});
 const mockPlaylist = {id:'test',name:'פלייליסט עם שם ארוך מאוד — '+long,owner:{id:'mock',display_name:'חשבון בדיקה'},images:[{url:image}],items:{total:2}};
-const headers = {'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST,OPTIONS'};
+const headers = {'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST,PUT,OPTIONS'};
 const engine = process.env.BROWSER_ENGINE === 'webkit' ? webkit : chromium;
 const browser = await engine.launch({headless:true});
 try {
   for (const width of [320,375,393,430,768]) {
     const context = await browser.newContext({viewport:{width,height:844},isMobile:width<600,hasTouch:width<600,deviceScaleFactor:1,serviceWorkers:'block'});
-    let added=false, created=false;
+    let added=false, created=false, saved=false, external=false, readCount=0, createdReads=0;
     await context.addInitScript(({mapped,base})=>{
       if(location.origin !== new URL(base).origin)return;
       localStorage.setItem('spotiswipe-auth', JSON.stringify({access_token:'fixture',expires_at:Date.now()+3600000}));
@@ -36,9 +37,12 @@ try {
         if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
         let json={};
         if(u.pathname==='/v1/me')json={id:'mock',display_name:'חשבון בדיקה'};
-        else if(u.pathname==='/v1/playlists/test')json=mockPlaylist;
+        else if(u.pathname==='/v1/playlists/test'){readCount++;json={...mockPlaylist,snapshot_id:external?'external':added?'added':'initial'};}
+        else if(u.pathname==='/v1/playlists/created'){createdReads++;json={...mockPlaylist,id:'created',name:'רשימה חדשה',snapshot_id:'created1'};}
+        else if(u.pathname==='/v1/playlists/created/items')json={items:[],next:null};
+        else if(u.pathname==='/v1/me/library'&&req.method()==='PUT'){assert.equal(u.searchParams.get('uris'),'spotify:playlist:created');saved=true;return route.fulfill({status:200,body:'',headers});}
         else if(u.pathname==='/v1/playlists/test/items'&&req.method()==='POST'){added=true;json={snapshot_id:'test'};}
-        else if(u.pathname==='/v1/playlists/test/items')json={items:[{item:rawTrack('p1')},{item:rawTrack('p2')}],next:null};
+        else if(u.pathname==='/v1/playlists/test/items')json={items:[{item:rawTrack('p1')},{item:rawTrack('p2')},...(added?[{item:rawTrack('m1')}]:[]),...(external?[{item:rawTrack('external','שיר שנוסף מחוץ לאפליקציה')}]:[])],next:null};
         else if(u.pathname==='/v1/artists')json={artists:[{id:'artist',genres:['pop','indie']} ]};
         else if(u.pathname==='/v1/me/playlists'&&req.method()==='POST'){created=true;json={...mockPlaylist,id:'created',name:'רשימה חדשה'};}
         else if(u.pathname==='/v1/me/playlists')json={items:[mockPlaylist],next:null};
@@ -70,8 +74,19 @@ try {
       visited.push(name);
     }
     await check('home');
+    assert.equal(await page.locator('.app-version').textContent(),'v'+appVersion);
+    const readsBefore=readCount;
+    external=true;
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await page.waitForFunction(()=>document.querySelector('.quick-stats b')?.textContent==='3');
+    assert.ok(readCount>readsBefore,'Foreground/network recovery should sync external changes');
+    console.log(width+'px: automatic sync after online PASS');
     await page.locator('.nav-item[data-view="suggestions"]').click();
     await page.locator('.suggestion-card').waitFor(); await check('suggestions');
+    const iframe=await page.locator('.spotify-frame').elementHandle();
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await page.waitForTimeout(200);
+    assert.equal(await iframe.evaluate(el=>el.isConnected),true,'Background sync must not replace active player');
     assert.ok(await page.locator('.track-details > .cover').evaluate(el=>el.getBoundingClientRect().width)<=64);
     await page.locator('[data-decision="maybe"]').click();
     await page.locator('.nav-item[data-view="maybe"]').click(); await check('maybe');
@@ -87,6 +102,10 @@ try {
     await page.locator('[data-action="create-new"]').click();await check('create');
     await page.locator('#new-playlist-name').fill('רשימה חדשה');await page.locator('#create-playlist-form button[type="submit"]').click();
     await page.locator('#search-form').waitFor();assert.ok(created,'Create should reach mock Spotify endpoint');
+    assert.ok(saved,'Creating a playlist must explicitly save it in Spotify library');
+    await page.waitForFunction(()=>!document.querySelector('#search-form button').disabled);
+    for(let i=0;i<20&&!createdReads;i++)await page.waitForTimeout(50);
+    assert.ok(createdReads,'New playlist must sync automatically');
     await page.locator('#track-query').fill('להיט');await page.locator('#search-form button[type="submit"]').click();
     await page.locator('.suggestion-card').waitFor();await check('search results');
     assert.deepEqual(errors,[]);
